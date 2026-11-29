@@ -122,9 +122,17 @@
   const FOCUS_WIDTH_K = 1.15      // m de ancho extra por cada m de distancia
   const FOCUS_AIM_WEIGHT = 0.8    // cuánto gira la cámara hacia el relieve (0..1)
   const FOCUS_ZOOM_MIN = 11.6     // zoom mínimo en modo relieve
-  const PITCH_MAX = 42            // pitch en tramo plano / sin relieve
+  const PITCH_MAX = 36            // pitch en tramo plano / sin relieve
   const PITCH_MIN = 20            // pitch cuando el relieve está cerca
   const FOCUS_EMA_ALPHA = 0.06    // suavizado del ancho/pitch
+  // Zoom adaptativo al descenso: en bajadas fuertes el ojo queda detrás de
+  // la ladera y el primer plano tapa la traza. Acercando el cuadro (zoom+)
+  // la traza gana tamaño y la ladera intermedia sale del encuadre.
+  const DESC_LOOKAHEAD_M = 350    // ventana de pendiente mirando hacia delante
+  const DESC_ON_PCT = 10          // % de bajada desde el que empieza a acercar
+  const DESC_FULL_PCT = 30        // % de bajada que satura el acercamiento
+  const DESC_ZOOM_MAX = 0.4       // zoom extra máximo en bajada fuerte
+  const DESC_EMA_ALPHA = 0.12     // suavizado del zoom de descenso
   const FOCUS_PROMINENCE_M = 1200 // desnivel que satura la score (1.0)
   const FOCUS_NEAR_M = 2000       // distancia bajo la cual no se penaliza
   const FOCUS_FAR_M = 12000       // distancia a la que la score se apaga
@@ -401,7 +409,7 @@
     const ROUTE_PHASE_ZOOM = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN,
       Math.log2(M_PER_PX_AT_Z0 * Math.cos(centerLat * Math.PI / 180)
                  * FRAME_W_PX / CAMERA_WIDTH_M)))
-    const ROUTE_PHASE_PITCH = IS_WATER ? 50 : 42
+    const ROUTE_PHASE_PITCH = IS_WATER ? 50 : 36
     const ROUTE_LINE_SCALE = LINE_SCALE_BY_FAMILY[ROUTE_FAMILY] ?? 1
 
     // ── Cámara adaptativa al relieve (look-at del macizo) ──────────
@@ -415,6 +423,17 @@
 
     const elevOf = (i) =>
       typeof coords[i]?.[2] === 'number' && isFinite(coords[i][2]) ? coords[i][2] : 0
+    // % de bajada mirando hacia delante desde `idx` sobre `meters` metros.
+    // Positivo = descendiendo. Si no hay elevación (ruta sin altimetría),
+    // devuelve 0 → el zoom adaptativo no actúa.
+    const descentPct = (idx, meters) => {
+      const target = cumulative[idx] + meters / 1000
+      let j = idx
+      while (j < coords.length - 1 && cumulative[j] < target) j++
+      if (j <= idx) return 0
+      const drop = elevOf(idx) - elevOf(j)
+      return drop / meters * 100
+    }
 
     function zoomForWidth(width, minZoom) {
       return Math.min(ZOOM_MAX, Math.max(minZoom,
@@ -741,6 +760,7 @@
     let smoothedBearing = initialBearing
     let smoothedDist = initFocusAt0 ? initFocusAt0.dist_m : 0
     let smoothedScore = initScore
+    let smoothedDescent = descentPct(0, DESC_LOOKAHEAD_M)
     let cursorSide = 'right'
 
     function bearingFromLookahead(idx) {
@@ -849,6 +869,16 @@
           }
           curZoom = zoomForWidth(focusWidth(smoothedDist), FOCUS_ZOOM_MIN)
           curPitch = focusPitch(smoothedScore)
+        }
+
+        // Zoom adaptativo al descenso: en bajada fuerte la cámara queda detrás
+        // de la ladera y la traza se pierde en el primer plano. Acercamos el
+        // cuadro proporcionalmente a la pendiente de bajada.
+        {
+          const desc = descentPct(idx, DESC_LOOKAHEAD_M)
+          smoothedDescent += (desc - smoothedDescent) * DESC_EMA_ALPHA
+          const w = clamp((smoothedDescent - DESC_ON_PCT) / (DESC_FULL_PCT - DESC_ON_PCT), 0, 1)
+          curZoom += w * DESC_ZOOM_MAX
         }
 
         const delta = shortestArcDelta(smoothedBearing, target)
