@@ -35,10 +35,17 @@ function sleep(ms: number) {
 // cualquier cosa (claim o render) tiene éxito.
 let infraBackoffIdx = 0
 
+// Job que estamos procesando ahora. Lo usamos en el handler de SIGTERM
+// para reencolarlo si Railway mata el proceso a mitad de un render
+// (deploy nuevo). Si lo dejáramos en 'processing', claim_flyover_jobs
+// nunca lo volvería a tomar.
+let currentJobId: string | null = null
+
 async function processOne(): Promise<boolean> {
   const job = await claimJob()
   if (!job) return false
 
+  currentJobId = job.id
   const targetId = job.experience_id ?? job.route_id
   console.log(`[worker] claimed job ${job.id} for ${job.experience_id ? 'experience' : 'route'} ${targetId}`)
   const t0 = Date.now()
@@ -92,6 +99,8 @@ async function processOne(): Promise<boolean> {
     infraBackoffIdx = 0
     console.error(`[worker] job ${job.id} failed`, error)
     await markFailed(job.id, error?.message ?? String(error))
+  } finally {
+    currentJobId = null
   }
 
   return true
@@ -135,7 +144,23 @@ main().catch(err => {
 })
 
 // Graceful shutdown — Railway envía SIGTERM cuando hace deploy nuevo.
-process.on('SIGTERM', () => {
-  console.log('[worker] SIGTERM received, exiting')
+// Si hay un job a medio render, lo reencolamos (status='pending') para que
+// el nuevo contenedor lo retome; si no, quedaría colgado en 'processing'
+// porque claim_flyover_jobs solo toma jobs pending.
+let shuttingDown = false
+async function shutdown(signal: string) {
+  if (shuttingDown) return
+  shuttingDown = true
+  console.log(`[worker] ${signal} received, exiting`)
+  if (currentJobId) {
+    console.log(`[worker] ${signal}: reencolando job ${currentJobId} (quedó en processing)`)
+    try {
+      await rescheduleJob(currentJobId, 5_000)
+    } catch (e) {
+      console.error(`[worker] ${signal}: fallo al reencolar job ${currentJobId}`, e)
+    }
+  }
   process.exit(0)
-})
+}
+process.on('SIGTERM', () => { void shutdown('SIGTERM') })
+process.on('SIGINT', () => { void shutdown('SIGINT') })
