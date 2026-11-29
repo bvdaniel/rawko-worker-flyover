@@ -25,14 +25,12 @@
   let ROUTE_END = 510
   let OUTRO_END = 570
 
-  // Cámara (lookahead por distancia + EMA adaptativo a la velocidad)
-  const BEARING_LOOKAHEAD_TARGET_M = 800
-  const BEARING_LOOKAHEAD_MIN_PTS = 12
-  const BEARING_LOOKAHEAD_MAX_PTS = 40
-  const BEARING_EMA_ALPHA_PER_M = 0.0012
+  // Cámara (rumbo real hacia un punto a distancia fija + EMA)
+  const BEARING_LOOKAHEAD_M = 500   // mira ~500 m de trazo por delante
+  const BEARING_EMA_ALPHA_PER_M = 0.0022
   const BEARING_EMA_ALPHA_MIN = 0.02
   const BEARING_EMA_ALPHA_MAX = 0.40
-  const BEARING_MAX_DELTA = 1.5
+  const BEARING_MAX_DELTA = 2.5     // grados/frame máx de giro
 
   // Waypoints
   const MAX_WAYPOINTS = 6
@@ -124,7 +122,7 @@
   const FOCUS_WIDTH_K = 1.15      // m de ancho extra por cada m de distancia
   const FOCUS_AIM_WEIGHT = 0.8    // cuánto gira la cámara hacia el relieve (0..1)
   const FOCUS_ZOOM_MIN = 11.6     // zoom mínimo en modo relieve
-  const PITCH_MAX = 46            // pitch en tramo plano / sin relieve
+  const PITCH_MAX = 42            // pitch en tramo plano / sin relieve
   const PITCH_MIN = 20            // pitch cuando el relieve está cerca
   const FOCUS_EMA_ALPHA = 0.06    // suavizado del ancho/pitch
   const FOCUS_PROMINENCE_M = 1200 // desnivel que satura la score (1.0)
@@ -138,6 +136,17 @@
   }
 
   function deg2rad(d) { return d * Math.PI / 180 }
+  // Rumbo verdadero (compass) desde a hacia b, en grados. MapLibre espera un
+  // bearing real; la fórmula plana atan2(Δlon,Δlat) rota el rumbo hasta ~25°
+  // en latitudes altas y saca la traza del cuadro.
+  function trueBearingDeg(a, b) {
+    const lat1 = deg2rad(a[1])
+    const lat2 = deg2rad(b[1])
+    const dLon = deg2rad(b[0] - a[0])
+    const y = Math.sin(dLon) * Math.cos(lat2)
+    const x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon)
+    return Math.atan2(y, x) * 180 / Math.PI
+  }
   function haversineKm(a, b) {
     const R = 6371
     const dLat = deg2rad(b[1] - a[1])
@@ -357,15 +366,11 @@
     ROUTE_END = INTRO_END + routeFrames
     OUTRO_END = TOTAL_FRAMES
 
-    // Cámara: lookahead y EMA del bearing dependientes de la velocidad real
-    // (m por frame). Así la cámara atrasa una distancia constante, no un nº
-    // de frames fijo — clave para que rutas largas no "arrastren".
+    // Cámara: EMA del bearing dependiente de la velocidad real (m por frame).
+    // El rumbo se toma hacia un punto a BEARING_LOOKAHEAD_M metros de trazo,
+    // así la cámara siempre apunta a la dirección real del sendero en vez de
+    // oscilar con cada zigzag.
     const stepM = routeFrames > 0 ? (totalKm * 1000) / routeFrames : 0
-    const lookaheadPts = Math.round(clamp(
-      stepM > 0 ? BEARING_LOOKAHEAD_TARGET_M / stepM : BEARING_LOOKAHEAD_MAX_PTS,
-      BEARING_LOOKAHEAD_MIN_PTS,
-      BEARING_LOOKAHEAD_MAX_PTS,
-    ))
     const emaAlpha = clamp(BEARING_EMA_ALPHA_PER_M * stepM, BEARING_EMA_ALPHA_MIN, BEARING_EMA_ALPHA_MAX)
 
     // Desnivel acumulado (canónico) + regla 95% para ocultar la celda
@@ -396,7 +401,7 @@
     const ROUTE_PHASE_ZOOM = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN,
       Math.log2(M_PER_PX_AT_Z0 * Math.cos(centerLat * Math.PI / 180)
                  * FRAME_W_PX / CAMERA_WIDTH_M)))
-    const ROUTE_PHASE_PITCH = IS_WATER ? 55 : 50
+    const ROUTE_PHASE_PITCH = IS_WATER ? 50 : 42
     const ROUTE_LINE_SCALE = LINE_SCALE_BY_FAMILY[ROUTE_FAMILY] ?? 1
 
     // ── Cámara adaptativa al relieve (look-at del macizo) ──────────
@@ -721,11 +726,11 @@
     // Bearing inicial: rumbo del trail en km 0, mezclado con el foco si
     // hay relieve → el intro aterriza sin salto de cámara al entrar al route.
     const initialTrailBearing = (function() {
-      const ahead = Math.min(coords.length-1, lookaheadPts)
+      const targetKm = cumulative[0] + BEARING_LOOKAHEAD_M / 1000
+      let ahead = 0
+      while (ahead < coords.length - 1 && cumulative[ahead] < targetKm) ahead++
       if (ahead <= 0) return 0
-      let dx=0, dy=0
-      for (let i=0; i<ahead; i++) { dx += coords[i+1][0]-coords[i][0]; dy += coords[i+1][1]-coords[i][1] }
-      return Math.atan2(dx, dy) * 180 / Math.PI
+      return trueBearingDeg(coords[0], coords[ahead])
     })()
     const initFocusAt0 = focusAt(0)
     const initScore = initFocusAt0 ? scoreOf(initFocusAt0, elevOf(0)) : 0
@@ -739,12 +744,11 @@
     let cursorSide = 'right'
 
     function bearingFromLookahead(idx) {
-      const ahead = Math.min(coords.length-1, idx + lookaheadPts)
+      const targetKm = cumulative[idx] + BEARING_LOOKAHEAD_M / 1000
+      let ahead = idx
+      while (ahead < coords.length - 1 && cumulative[ahead] < targetKm) ahead++
       if (ahead <= idx) return smoothedBearing || 0
-      let dx=0, dy=0
-      for (let i=idx; i<ahead; i++) { dx += coords[i+1][0]-coords[i][0]; dy += coords[i+1][1]-coords[i][1] }
-      if (dx===0 && dy===0) return smoothedBearing || 0
-      return Math.atan2(dx, dy) * 180 / Math.PI
+      return trueBearingDeg(coords[idx], coords[ahead])
     }
 
     // Pre-cargar fotos waypoints (URLs ya en route.waypoints[].photo_url)
