@@ -126,6 +126,11 @@ function encodeMp4(framesDir: string, outputPath: string): Promise<void> {
       '-c:a', 'aac',
       '-shortest',
       '-crf', '25',
+      // Tope de bitrate: sin esto, las rutas largas (40s) pasan de ~50 MB
+      // y chocan con el límite de tamaño de subida de Supabase Storage
+      // ("object exceeded the maximum allowed size"). 8 Mbps ≈ 40 MB en 40s.
+      '-maxrate', '8M',
+      '-bufsize', '16M',
       '-preset', 'medium',
       outputPath,
     ])
