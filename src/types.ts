@@ -39,6 +39,8 @@ export interface RouteData {
   duration_seconds: number | null
   max_altitude_m: number | null
   activity_family: string | null
+  // 'planned' | 'recorded' — para distinguir duración estimada de medida.
+  source: string | null
   // Emoji del cursor guía en el flyover (override por género del dueño).
   // Si null/undefined, el front usa el default por familia.
   emoji_override?: string | null

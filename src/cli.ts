@@ -76,6 +76,7 @@ async function loadByTitle(title: string): Promise<RouteData | null> {
     duration_seconds: route.duration_seconds,
     max_altitude_m: route.max_altitude_m,
     activity_family: (route as any).activity_family ?? (exp as any).activity_family ?? null,
+    source: (route as any).source ?? null,
     emoji_override: flyoverCursorEmoji(
       (route as any).activity_family ?? (exp as any).activity_family ?? null,
       owner?.gender ?? null,
@@ -99,7 +100,7 @@ async function loadByRouteId(routeId: string): Promise<RouteData | null> {
   const { data: r } = await supabase
     .from('routes')
     .select(
-      'id, experience_id, title, location, recorded_at, route_geojson, ' +
+      'id, source, experience_id, title, location, recorded_at, route_geojson, ' +
         'route_distance_km, route_elevation_gain_m, duration_seconds, ' +
         'max_altitude_m, activity_family, owner_id',
     )
@@ -129,6 +130,7 @@ async function loadByRouteId(routeId: string): Promise<RouteData | null> {
     duration_seconds: (r as any).duration_seconds,
     max_altitude_m: (r as any).max_altitude_m,
     activity_family: (r as any).activity_family ?? null,
+    source: (r as any).source ?? null,
     emoji_override: flyoverCursorEmoji((r as any).activity_family ?? null, owner?.gender ?? null),
     owner,
     focus_profile,

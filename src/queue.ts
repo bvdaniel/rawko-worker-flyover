@@ -182,6 +182,7 @@ export async function loadRouteData(job: FlyoverJob): Promise<RouteData | null> 
     duration_seconds: route.duration_seconds,
     max_altitude_m: route.max_altitude_m,
     activity_family: activityFamily,
+    source: route.source,
     emoji_override: flyoverCursorEmoji(activityFamily, owner?.gender ?? null),
     owner,
     focus_profile,

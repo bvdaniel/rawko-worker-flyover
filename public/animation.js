@@ -274,6 +274,12 @@
   function fmtDuration(s) {
     if (!s || s<=0) return '—'
     const h=Math.floor(s/3600), m=Math.floor((s%3600)/60)
+    // Mismo umbral que el front: >= 48h se expresa en días ("8 días").
+    if (h>=48) {
+      const d=Math.floor(h/24), rh=h%24
+      const dias = d===1 ? '1 día' : `${d} días`
+      return rh>0 ? `${dias} ${rh} h` : dias
+    }
     return h>0 ? `${h}h ${m.toString().padStart(2,'0')}m` : `${m}m`
   }
   function kindLabel(k) { return KIND_LABELS[k] || 'Hito' }
@@ -704,6 +710,10 @@
     setOutroStat('outroKm', totalKm.toFixed(1))
     setOutroStat('outroDPlus', '+' + Math.round(totalGain))
     setOutroStat('outroTime', fmtDuration(route.duration_seconds))
+    // Para rutas planeadas la duración es una estimación del autor, no un
+    // tiempo medido → el label lo aclara.
+    const outroTimeLabel = document.getElementById('outroTimeLabel')
+    if (outroTimeLabel) outroTimeLabel.textContent = route.source === 'planned' ? 'estimado' : 'tiempo'
 
     // Cuarto valor: hitos; si 0 → altitud máxima; si tampoco hay, ocultar.
     const wpCount = route.waypoints.length
