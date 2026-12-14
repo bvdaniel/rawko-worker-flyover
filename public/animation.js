@@ -171,60 +171,11 @@
     return v < lo ? lo : (v > hi ? hi : v)
   }
 
-  // ====== Desnivel canónico (espejo de lib/elevation-stats.ts, web) ======
-  // Mediana 5 + cap 100 m/paso + histéresis 3 m, D− simétrico al D+.
-  // Devuelve curvas ACUMULADAS: gainCum[i] = cuánto subiste hasta el punto i.
-  // (El video mostraba D+ = total × routeT, lineal → en la cumbre parecía
-  // que solo habías subido la mitad.)
-  function medianFilter(values, window) {
-    if (window <= 1 || values.length === 0) return values.slice()
-    const half = Math.floor(window / 2)
-    const out = []
-    for (let i = 0; i < values.length; i++) {
-      const lo = Math.max(0, i - half)
-      const hi = Math.min(values.length - 1, i + half)
-      const win = values.slice(lo, hi + 1).sort((a, b) => a - b)
-      out.push(win[Math.floor(win.length / 2)])
-    }
-    return out
-  }
-  function buildElevationCurves(coords) {
-    const n = coords.length
-    const gainCum = new Array(n).fill(0)
-    const lossCum = new Array(n).fill(0)
-    // Serie densa de elevaciones (los null se arrastran después).
-    const dense = []
-    const denseIdx = []
-    for (let i = 0; i < n; i++) {
-      const e = coords[i][2]
-      if (typeof e === 'number' && isFinite(e)) { dense.push(e); denseIdx.push(i) }
-    }
-    if (dense.length >= 2) {
-      const s = dense.length >= 5 ? medianFilter(dense, 5) : dense
-      let g = 0, l = 0, ref = s[0]
-      for (let j = 1; j < s.length; j++) {
-        const e = s[j]
-        if (Math.abs(e - s[j - 1]) > 100) { // salto imposible → glitch
-          gainCum[denseIdx[j]] = g
-          lossCum[denseIdx[j]] = l
-          continue
-        }
-        if (e > ref) { g += e - ref; ref = e }
-        else if (ref - e >= 3) { l += ref - e; ref = e }
-        gainCum[denseIdx[j]] = g
-        lossCum[denseIdx[j]] = l
-      }
-    }
-    // Arrastrar nulls con el valor anterior.
-    for (let i = 1; i < n; i++) {
-      const e = coords[i][2]
-      if (!(typeof e === 'number' && isFinite(e))) {
-        gainCum[i] = gainCum[i - 1]
-        lossCum[i] = lossCum[i - 1]
-      }
-    }
-    return { gainCum, lossCum }
-  }
+  // ====== Desnivel canónico (calculado en el worker, src/elevation.ts) ======
+  // El browser ya NO calcula D+/D−: consume route.elevation_curves (curvas
+  // acumuladas alineadas con los índices del geojson). Antes se calculaba
+  // acá sobre la serie GPS cruda y el micro-ruido del altímetro inflaba el
+  // D+ hasta ~3.4× en rutas densas (una de 21 km pasaba de 2772 m a 9297 m).
   function bbox(coords) {
     let mnLon=Infinity, mnLat=Infinity, mxLon=-Infinity, mxLat=-Infinity
     for (const [lon,lat] of coords) {
@@ -387,16 +338,25 @@
     const stepM = routeFrames > 0 ? (totalKm * 1000) / routeFrames : 0
     const emaAlpha = clamp(BEARING_EMA_ALPHA_PER_M * stepM, BEARING_EMA_ALPHA_MIN, BEARING_EMA_ALPHA_MAX)
 
-    // Desnivel acumulado (canónico) + regla 95% para ocultar la celda
-    // que no aporta (ruta casi todo descenso → sin D+; casi todo ascenso
-    // → sin D−; plana → sin ambas).
-    const elevCurves = buildElevationCurves(coords)
-    const totalGain = elevCurves.gainCum[elevCurves.gainCum.length - 1] || 0
-    const totalLoss = elevCurves.lossCum[elevCurves.lossCum.length - 1] || 0
+    // Desnivel acumulado (canónico, viene del worker) + regla 95% para
+    // ocultar la celda que no aporta (ruta casi todo descenso → sin D+;
+    // casi todo ascenso → sin D−; plana → sin ambas).
+    const gainCum = Array.isArray(route.elevation_curves?.gain_cum) &&
+        route.elevation_curves.gain_cum.length === coords.length
+      ? route.elevation_curves.gain_cum
+      : null
+    const lossCum = Array.isArray(route.elevation_curves?.loss_cum) &&
+        route.elevation_curves.loss_cum.length === coords.length
+      ? route.elevation_curves.loss_cum
+      : null
+    const elevCurves = { gainCum: gainCum ?? [], lossCum: lossCum ?? [] }
+    const totalGain = gainCum ? (gainCum[gainCum.length - 1] || 0) : 0
+    const totalLoss = lossCum ? (lossCum[lossCum.length - 1] || 0) : 0
     const vertical = totalGain + totalLoss
     const hasEle = vertical > 0 || coords.some(c => typeof c[2] === 'number' && isFinite(c[2]))
     const showGain = hasEle && totalGain / vertical >= 0.05
     const showLoss = hasEle && totalLoss / vertical >= 0.05
+    if (!gainCum && hasEle) console.warn('[anim] sin elevation_curves en el payload — D+/D− ocultos')
     const dPlusCell = document.getElementById('dPlusCell')
     const dMinusCell = document.getElementById('dMinusCell')
     if (dPlusCell && !showGain) dPlusCell.style.display = 'none'

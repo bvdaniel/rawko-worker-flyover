@@ -11,6 +11,7 @@ import { supabase } from './supabase.js'
 import { flyoverCursorEmoji } from './queue.js'
 import { renderFlyover } from './render.js'
 import { computeFocusProfile } from './terrain-focus.js'
+import { elevationCurvesByDistance } from './elevation.js'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import type { OwnerData, RouteData } from './types.js'
@@ -63,6 +64,7 @@ async function loadByTitle(title: string): Promise<RouteData | null> {
   const owner = await fetchOwner(ownerId)
   const gc = (route as any).route_geojson?.coordinates
   const focus_profile = Array.isArray(gc) ? await computeFocusProfile(gc) : null
+  const curves = Array.isArray(gc) ? elevationCurvesByDistance(gc) : null
 
   return {
     route_id: route.id,
@@ -73,6 +75,9 @@ async function loadByTitle(title: string): Promise<RouteData | null> {
     geojson: route.route_geojson,
     distance_km: route.route_distance_km,
     elevation_gain_m: route.route_elevation_gain_m,
+    elevation_curves: curves
+      ? { gain_cum: curves.gainCum, loss_cum: curves.lossCum }
+      : null,
     duration_seconds: route.duration_seconds,
     max_altitude_m: route.max_altitude_m,
     activity_family: (route as any).activity_family ?? (exp as any).activity_family ?? null,
@@ -117,6 +122,7 @@ async function loadByRouteId(routeId: string): Promise<RouteData | null> {
   const owner = await fetchOwner((r as any).owner_id ?? null)
   const gc = (r as any).route_geojson?.coordinates
   const focus_profile = Array.isArray(gc) ? await computeFocusProfile(gc) : null
+  const curves = Array.isArray(gc) ? elevationCurvesByDistance(gc) : null
 
   return {
     route_id: (r as any).id,
@@ -127,6 +133,9 @@ async function loadByRouteId(routeId: string): Promise<RouteData | null> {
     geojson: (r as any).route_geojson,
     distance_km: (r as any).route_distance_km,
     elevation_gain_m: (r as any).route_elevation_gain_m,
+    elevation_curves: curves
+      ? { gain_cum: curves.gainCum, loss_cum: curves.lossCum }
+      : null,
     duration_seconds: (r as any).duration_seconds,
     max_altitude_m: (r as any).max_altitude_m,
     activity_family: (r as any).activity_family ?? null,

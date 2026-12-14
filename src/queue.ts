@@ -1,6 +1,7 @@
 import { supabase } from './supabase.js'
 import type { FlyoverJob, OwnerData, RouteData } from './types.js'
 import { computeFocusProfile } from './terrain-focus.js'
+import { elevationCurvesByDistance } from './elevation.js'
 
 /**
  * Trae los datos públicos del dueño de la ruta para el watermark
@@ -170,6 +171,28 @@ export async function loadRouteData(job: FlyoverJob): Promise<RouteData | null> 
     ? await computeFocusProfile(geojsonCoords as [number, number, number?][])
     : null
 
+  // Curvas canónicas de D+/D− (remuestreo por distancia + mediana + cap +
+  // histéresis). El browser las consume tal cual y no recalcula.
+  const curves = Array.isArray(geojsonCoords)
+    ? elevationCurvesByDistance(geojsonCoords as [number, number, number?][])
+    : null
+  if (curves) {
+    const totalGain = Math.round(curves.gainCum[curves.gainCum.length - 1] ?? 0)
+    const dbGain = route.route_elevation_gain_m
+    // Cross-check: el D+ derivado del geojson debería coincidir con el
+    // guardado en DB (mismo algoritmo). En rutas planned el D+ viene de la
+    // fuente (no del geojson) → la divergencia es esperable, solo info.
+    const source = (route as any).source
+    if (dbGain != null && dbGain > 0) {
+      const diff = Math.abs(totalGain - dbGain)
+      if (diff > Math.max(50, dbGain * 0.1)) {
+        const msg = `[queue] D+ geojson (${totalGain}) ≠ D+ DB (${dbGain}) para ${route.id}`
+        if (source === 'planned') console.info(msg)
+        else console.warn(msg)
+      }
+    }
+  }
+
   return {
     route_id: route.id,
     experience_id: experience_id,
@@ -179,6 +202,9 @@ export async function loadRouteData(job: FlyoverJob): Promise<RouteData | null> 
     geojson: route.route_geojson,
     distance_km: route.route_distance_km,
     elevation_gain_m: route.route_elevation_gain_m,
+    elevation_curves: curves
+      ? { gain_cum: curves.gainCum, loss_cum: curves.lossCum }
+      : null,
     duration_seconds: route.duration_seconds,
     max_altitude_m: route.max_altitude_m,
     activity_family: activityFamily,

@@ -36,6 +36,10 @@ export interface RouteData {
   }
   distance_km: number | null
   elevation_gain_m: number | null
+  // Curvas acumuladas de D+/D− (m) alineadas con los índices del geojson.
+  // Calculadas en el worker (src/elevation.ts, canónico) — el browser ya
+  // no calcula el desnivel. Ausente solo si el geojson no tiene altitud.
+  elevation_curves?: { gain_cum: number[]; loss_cum: number[] } | null
   duration_seconds: number | null
   max_altitude_m: number | null
   activity_family: string | null
