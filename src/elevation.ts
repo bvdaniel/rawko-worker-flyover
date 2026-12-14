@@ -9,9 +9,14 @@
 //     micro-ruido del altímetro se acumula muestra a muestra y el D+
 //     se infla cuanto más densa es la grabación (una ruta de 21 km con
 //     3932 muestras pasaba de 2772 m a 9297 m).
-// (2) Filtro de mediana (ventana 5) descarta spikes del altímetro GPS.
-// (3) Cap por paso (100 m) ignora saltos físicamente imposibles.
-// (4) Histéresis (3 m) evita doble-contar el ruido sin subcontar
+// (2) REPARACIÓN de glitches de altitud (espejo de rawko/lib/elevation-repair.ts):
+//     el altímetro a veces se congela en un valor falso (típicamente la
+//     altitud de partida) y se reconecta con rampas de pasos iguales. Esos
+//     tramos se interpola; si no, inflan el D+ (una ruta pasaba de 2772 m
+//     a ~1570 m reales).
+// (3) Filtro de mediana (ventana 5) descarta spikes del altímetro GPS.
+// (4) Cap por paso (100 m) ignora saltos físicamente imposibles.
+// (5) Histéresis (3 m) evita doble-contar el ruido sin subcontar
 //     subidas/bajadas suaves.
 //
 // IMPORTANTE: cualquier cambio al algoritmo canónico en el repo rawko
@@ -51,6 +56,89 @@ export function medianFilter(values: number[], window: number = ELE_SMOOTH_WINDO
     const hi = Math.min(values.length - 1, i + half)
     const win = values.slice(lo, hi + 1).sort((a, b) => a - b)
     out.push(win[Math.floor(win.length / 2)])
+  }
+  return out
+}
+
+// ============================================================
+// Reparación de glitches de altitud (espejo de rawko/lib/elevation-repair.ts).
+// ============================================================
+
+const FROZEN_RUN_MIN = 5
+const FROZEN_EPS_M = 0.05
+const RAMP_MIN_STEP_M = 30
+const RAMP_EQUAL_TOL = 0.05
+const RAMP_MIN_STEPS = 3
+const GLITCH_MIN_DEV_M = 40
+
+function markGlitches(coords: ReadonlyArray<LonLatEle>): boolean[] {
+  const n = coords.length
+  const ele = coords.map(c => (isFiniteEle(c[2]) ? c[2] : null))
+  const susp = new Array<boolean>(n).fill(false)
+
+  for (let i = 0; i < n; ) {
+    let j = i
+    while (j + 1 < n && ele[j + 1] != null && ele[i] != null && Math.abs(ele[j + 1]! - ele[i]!) < FROZEN_EPS_M) j++
+    if (j - i + 1 >= FROZEN_RUN_MIN) for (let k = i; k <= j; k++) susp[k] = true
+    i = j + 1
+  }
+
+  for (let i = 1; i + RAMP_MIN_STEPS - 1 < n; i++) {
+    const d1 = ele[i] != null && ele[i - 1] != null ? ele[i]! - ele[i - 1]! : 0
+    const d2 = ele[i + 1] != null && ele[i] != null ? ele[i + 1]! - ele[i]! : 0
+    const d3 = ele[i + 2] != null && ele[i + 1] != null ? ele[i + 2]! - ele[i + 1]! : 0
+    const a1 = Math.abs(d1), a2 = Math.abs(d2), a3 = Math.abs(d3)
+    if (a1 > RAMP_MIN_STEP_M && a2 > RAMP_MIN_STEP_M && a3 > RAMP_MIN_STEP_M) {
+      if (Math.abs(a1 - a2) < a1 * RAMP_EQUAL_TOL && Math.abs(a2 - a3) < a2 * RAMP_EQUAL_TOL) {
+        susp[i - 1] = susp[i] = susp[i + 1] = susp[i + 2] = true
+      }
+    }
+  }
+  return susp
+}
+
+// Reemplaza las alturas de los tramos con glitch por la interpolación entre
+// las muestras buenas circundantes. No altera lon/lat. Idempotente.
+export function repairAltitudeGlitches(coords: ReadonlyArray<LonLatEle>): LonLatEle[] {
+  const n = coords.length
+  const out = coords.map(c => [...c] as LonLatEle)
+  if (n < 2) return out
+
+  const susp = markGlitches(coords)
+  const dist: number[] = [0]
+  for (let i = 1; i < n; i++) {
+    dist.push(dist[i - 1] + haversineMeters(
+      { lat: coords[i - 1][1], lon: coords[i - 1][0] },
+      { lat: coords[i][1], lon: coords[i][0] },
+    ))
+  }
+
+  let i = 0
+  while (i < n) {
+    if (!susp[i]) { i++; continue }
+    let j = i
+    while (j + 1 < n && susp[j + 1]) j++
+    const lo = i - 1
+    const hi = Math.min(n - 1, j + 1)
+    if (lo >= 0 && hi < n && hi > lo && dist[hi] > dist[lo]) {
+      const eLo = coords[lo][2]
+      const eHi = coords[hi][2]
+      if (isFiniteEle(eLo) && isFiniteEle(eHi)) {
+        let maxDev = 0
+        for (let k = lo + 1; k < hi; k++) {
+          const t = (dist[k] - dist[lo]) / (dist[hi] - dist[lo])
+          const v = eLo + (eHi - eLo) * t
+          if (isFiniteEle(coords[k][2])) maxDev = Math.max(maxDev, Math.abs(coords[k][2]! - v))
+        }
+        if (maxDev > GLITCH_MIN_DEV_M) {
+          for (let k = lo + 1; k < hi; k++) {
+            const t = (dist[k] - dist[lo]) / (dist[hi] - dist[lo])
+            out[k][2] = Math.round((eLo + (eHi - eLo) * t) * 10) / 10
+          }
+        }
+      }
+    }
+    i = j + 1
   }
   return out
 }
@@ -101,19 +189,20 @@ export function elevationTotalsByDistance(
   coords: ReadonlyArray<LonLatEle>,
   stepM: number = ELE_DISTANCE_STEP_M,
 ): ElevationTotals {
-  if (coords.length < 2) return { gain: 0, loss: 0 }
+  const c = repairAltitudeGlitches(coords)
+  if (c.length < 2) return { gain: 0, loss: 0 }
   const picked: number[] = []
   let acc = 0
   let emitted = false
-  for (let i = 0; i < coords.length; i++) {
+  for (let i = 0; i < c.length; i++) {
     if (i > 0) {
       acc += haversineMeters(
-        { lon: coords[i - 1][0], lat: coords[i - 1][1] },
-        { lon: coords[i][0], lat: coords[i][1] },
+        { lon: c[i - 1][0], lat: c[i - 1][1] },
+        { lon: c[i][0], lat: c[i][1] },
       )
     }
-    if (!emitted || acc >= stepM || i === coords.length - 1) {
-      const e = coords[i][2]
+    if (!emitted || acc >= stepM || i === c.length - 1) {
+      const e = c[i][2]
       if (isFiniteEle(e)) picked.push(e)
       acc = 0
       emitted = true
@@ -129,7 +218,8 @@ export function elevationCurvesByDistance(
   coords: ReadonlyArray<LonLatEle>,
   stepM: number = ELE_DISTANCE_STEP_M,
 ): { gainCum: number[]; lossCum: number[] } {
-  const n = coords.length
+  const c = repairAltitudeGlitches(coords)
+  const n = c.length
   const gainCum = new Array(n).fill(0)
   const lossCum = new Array(n).fill(0)
 
@@ -139,12 +229,12 @@ export function elevationCurvesByDistance(
   for (let i = 0; i < n; i++) {
     if (i > 0) {
       acc += haversineMeters(
-        { lon: coords[i - 1][0], lat: coords[i - 1][1] },
-        { lon: coords[i][0], lat: coords[i][1] },
+        { lon: c[i - 1][0], lat: c[i - 1][1] },
+        { lon: c[i][0], lat: c[i][1] },
       )
     }
     if (!emitted || acc >= stepM || i === n - 1) {
-      const e = coords[i][2]
+      const e = c[i][2]
       if (isFiniteEle(e)) anchors.push({ idx: i, ele: e })
       acc = 0
       emitted = true

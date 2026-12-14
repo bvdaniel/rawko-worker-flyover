@@ -1,9 +1,10 @@
 // Test golden del desnivel canónico (src/elevation.ts).
 //
 // Los valores esperados del fixture real provienen del algoritmo canónico
-// del repo rawko (lib/elevation-stats.ts) aplicado sobre la misma ruta:
+// del repo rawko (lib/elevation-stats.ts + lib/elevation-repair.ts) aplicado
+// sobre la misma ruta:
 //   "Cerro las chivas, puerto sanchez" (f2f4cc3a-c641-433b-a87c-1cf8a70a381f)
-//   → D+ 2772 m, D− 2475 m.
+//   → D+ 1573 m, D− 1276 m (tras reparar los glitches de altitud).
 // Si el algoritmo canónico cambia en rawko, estos números cambian y este
 // test falla → obliga a re-sincronizar el worker.
 //
@@ -59,7 +60,7 @@ test('es independiente de la tasa de muestreo (denso vs espaciado)', () => {
   assert.ok(Math.abs(a - b) < 15, `a=${a} b=${b}`)
 })
 
-test('fixture real: D+/D− canónicos (2772 / 2475)', () => {
+test('fixture real: D+/D− canónicos (1573 / 1276, tras reparar glitches)', () => {
   const { gain, loss } = elevationTotalsByDistance(fixture.coordinates)
   assert.equal(Math.round(gain), fixture.expected.gain_m)
   assert.equal(Math.round(loss), fixture.expected.loss_m)
