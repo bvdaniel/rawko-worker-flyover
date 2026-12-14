@@ -98,49 +98,61 @@ function markGlitches(coords: ReadonlyArray<LonLatEle>): boolean[] {
 }
 
 // Reemplaza las alturas de los tramos con glitch por la interpolación entre
-// las muestras buenas circundantes. No altera lon/lat. Idempotente.
+// las muestras buenas circundantes. No altera lon/lat. Itera hasta converger
+// (reparar un glitch puede exponer otro).
 export function repairAltitudeGlitches(coords: ReadonlyArray<LonLatEle>): LonLatEle[] {
   const n = coords.length
-  const out = coords.map(c => [...c] as LonLatEle)
-  if (n < 2) return out
+  let cur = coords.map(c => [...c] as LonLatEle)
+  if (n < 2) return cur
 
-  const susp = markGlitches(coords)
-  const dist: number[] = [0]
-  for (let i = 1; i < n; i++) {
-    dist.push(dist[i - 1] + haversineMeters(
-      { lat: coords[i - 1][1], lon: coords[i - 1][0] },
-      { lat: coords[i][1], lon: coords[i][0] },
-    ))
-  }
+  let pass = 0
+  do {
+    const susp = markGlitches(cur)
+    const dist: number[] = [0]
+    for (let i = 1; i < n; i++) {
+      dist.push(dist[i - 1] + haversineMeters(
+        { lat: cur[i - 1][1], lon: cur[i - 1][0] },
+        { lat: cur[i][1], lon: cur[i][0] },
+      ))
+    }
+    let changedThisPass = 0
 
-  let i = 0
-  while (i < n) {
-    if (!susp[i]) { i++; continue }
-    let j = i
-    while (j + 1 < n && susp[j + 1]) j++
-    const lo = i - 1
-    const hi = Math.min(n - 1, j + 1)
-    if (lo >= 0 && hi < n && hi > lo && dist[hi] > dist[lo]) {
-      const eLo = coords[lo][2]
-      const eHi = coords[hi][2]
-      if (isFiniteEle(eLo) && isFiniteEle(eHi)) {
-        let maxDev = 0
-        for (let k = lo + 1; k < hi; k++) {
-          const t = (dist[k] - dist[lo]) / (dist[hi] - dist[lo])
-          const v = eLo + (eHi - eLo) * t
-          if (isFiniteEle(coords[k][2])) maxDev = Math.max(maxDev, Math.abs(coords[k][2]! - v))
-        }
-        if (maxDev > GLITCH_MIN_DEV_M) {
+    let i = 0
+    while (i < n) {
+      if (!susp[i]) { i++; continue }
+      let j = i
+      while (j + 1 < n && susp[j + 1]) j++
+      const lo = i - 1
+      const hi = Math.min(n - 1, j + 1)
+      if (lo >= 0 && hi < n && hi > lo && dist[hi] > dist[lo]) {
+        const eLo = cur[lo][2]
+        const eHi = cur[hi][2]
+        if (isFiniteEle(eLo) && isFiniteEle(eHi)) {
+          let maxDev = 0
           for (let k = lo + 1; k < hi; k++) {
             const t = (dist[k] - dist[lo]) / (dist[hi] - dist[lo])
-            out[k][2] = Math.round((eLo + (eHi - eLo) * t) * 10) / 10
+            const v = eLo + (eHi - eLo) * t
+            if (isFiniteEle(cur[k][2])) maxDev = Math.max(maxDev, Math.abs(cur[k][2]! - v))
+          }
+          if (maxDev > GLITCH_MIN_DEV_M) {
+            for (let k = lo + 1; k < hi; k++) {
+              const t = (dist[k] - dist[lo]) / (dist[hi] - dist[lo])
+              const rv = Math.round((eLo + (eHi - eLo) * t) * 10) / 10
+              if (cur[k][2] == null || Math.abs((cur[k][2] as number) - rv) > 0.05) {
+                cur[k][2] = rv
+                changedThisPass++
+              }
+            }
           }
         }
       }
+      i = j + 1
     }
-    i = j + 1
-  }
-  return out
+    pass++
+    if (changedThisPass === 0) break
+  } while (pass < 4)
+
+  return cur
 }
 
 function isFiniteEle(e: number | null | undefined): e is number {
